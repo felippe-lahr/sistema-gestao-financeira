@@ -282,8 +282,8 @@ function WeekDropColumn({ day, barsHeight, onCreate }: { day: Date; barsHeight: 
 // Mantém o draggable da tarefa arrastada montado mesmo quando ela sai da
 // semana visível (ao navegar durante o arraste). Sem isso, o dnd-kit cancela
 // o arraste quando o elemento de origem desmonta, e o drop não é aplicado.
-function KeepAliveDraggable({ taskId }: { taskId: number }) {
-  const { setNodeRef, listeners, attributes } = useDraggable({ id: `task-${taskId}`, data: { taskId } });
+function KeepAliveDraggable({ taskId, dragId }: { taskId: number; dragId?: string }) {
+  const { setNodeRef, listeners, attributes } = useDraggable({ id: dragId ?? `task-${taskId}`, data: { taskId } });
   return (
     <div
       ref={setNodeRef}
@@ -296,12 +296,59 @@ function KeepAliveDraggable({ taskId }: { taskId: number }) {
 }
 
 // Zona lateral: ao arrastar sobre ela, navega para a semana anterior/próxima
-function EdgeDropZone({ id, children }: { id: string; children: React.ReactNode }) {
+function EdgeDropZone({ id, children, className = "" }: { id: string; children: React.ReactNode; className?: string }) {
   const { setNodeRef, isOver } = useDroppable({ id });
   return (
     <div
       ref={setNodeRef}
-      className={`flex items-center justify-center w-7 flex-shrink-0 rounded-md border border-dashed transition-colors ${isOver ? "bg-blue-100 dark:bg-blue-900/40 border-blue-400 text-blue-600" : "border-gray-200 dark:border-gray-700 text-gray-300 dark:text-gray-600"}`}
+      className={`flex items-center justify-center w-7 flex-shrink-0 rounded-md border border-dashed transition-colors ${className} ${isOver ? "bg-blue-100 dark:bg-blue-900/40 border-blue-400 text-blue-600" : "border-gray-200 dark:border-gray-700 text-gray-300 dark:text-gray-600"}`}
+    >
+      {children}
+    </div>
+  );
+}
+
+// ── Visão Mês: arrastar tarefas entre dias (e meses, pelas bordas) ──
+
+/** Célula do dia na visão Mês — também é alvo de soltar. */
+function MonthDropCell({ day, className, onClick, children }: { day: Date; className: string; onClick: () => void; children: React.ReactNode }) {
+  const dayKey = format(day, "yyyy-MM-dd");
+  const { setNodeRef, isOver } = useDroppable({ id: `day-${dayKey}`, data: { day: dayKey } });
+  return (
+    <div ref={setNodeRef} onClick={onClick} className={`${className} ${isOver ? "!bg-blue-100 dark:!bg-blue-900/40 ring-2 ring-blue-400 ring-inset" : ""}`}>
+      {children}
+    </div>
+  );
+}
+
+/** Barra da tarefa na visão Mês (um pedaço por semana em tarefas longas). */
+function MonthTaskBar({
+  task,
+  dragId,
+  className,
+  style,
+  title,
+  onOpen,
+  children,
+}: {
+  task: any;
+  dragId: string;
+  className: string;
+  style: React.CSSProperties;
+  title: string;
+  onOpen: (t: any) => void;
+  children: React.ReactNode;
+}) {
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: dragId, data: { taskId: task.id } });
+  return (
+    <div
+      ref={setNodeRef}
+      {...listeners}
+      {...attributes}
+      onClick={(e) => { e.stopPropagation(); onOpen(task); }}
+      title={title}
+      className={`${className} touch-none cursor-grab active:cursor-grabbing ${isDragging ? "opacity-40" : ""}`}
+      style={style}
     >
       {children}
     </div>
@@ -328,6 +375,7 @@ export default function Agenda() {
   const swipeStartX = useRef<number | null>(null);
   const [weekAnchor, setWeekAnchor] = useState<Date>(new Date());
   const [activeDragTask, setActiveDragTask] = useState<any>(null);
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<any>(null);
@@ -483,6 +531,7 @@ export default function Agenda() {
   const lastWeekNavRef = useRef(0);
   const hoverDayRef = useRef<string | null>(null); // último dia sob o cursor (fallback do drop)
   const handleDragStart = (e: DragStartEvent) => {
+    setActiveDragId(String(e.active.id));
     const taskId = (e.active.data.current as any)?.taskId;
     const t = tasks.find((x: any) => x.id === taskId);
     setActiveDragTask(t || null);
@@ -492,7 +541,17 @@ export default function Agenda() {
   const handleDragOver = (e: DragOverEvent) => {
     const overId = e.over?.id;
     // Zonas laterais: navega para a semana anterior/próxima (debounced)
+    // Visão Mês: bordas trocam de mês (intervalo maior para dar tempo de mirar)
+    if (overId === "month-prev" || overId === "month-next") {
+      hoverDayRef.current = null; // soltar na borda não move para o último dia visto
+      const now = Date.now();
+      if (now - lastWeekNavRef.current < 900) return;
+      lastWeekNavRef.current = now;
+      setCurrentMonth((prev) => (overId === "month-prev" ? subMonths(prev, 1) : addMonths(prev, 1)));
+      return;
+    }
     if (overId === "week-prev" || overId === "week-next") {
+      hoverDayRef.current = null;
       const now = Date.now();
       if (now - lastWeekNavRef.current < 650) return;
       lastWeekNavRef.current = now;
@@ -506,6 +565,7 @@ export default function Agenda() {
 
   const handleDragEnd = (e: DragEndEvent) => {
     setActiveDragTask(null);
+    setActiveDragId(null);
     const taskId = (e.active.data.current as any)?.taskId;
     // Preferir o alvo do evento; se vazio (ex.: origem desmontou ao trocar de
     // semana), usar a última coluna sob o cursor.
@@ -863,6 +923,17 @@ export default function Agenda() {
     }
     return map;
   }, [processedTasks, calendarDays]);
+
+  // Ids das barras renderizadas no mês (para manter o arraste vivo ao trocar de mês)
+  const monthBarIds = useMemo(() => {
+    const ids = new Set<string>();
+    calendarDays.forEach((day, index) => {
+      for (const t of getTasksForDay(day)) {
+        if (isSameDay(t.startDate, day) || day.getDay() === 0) ids.add(`mtask-${t.id}-${Math.floor(index / 7)}`);
+      }
+    });
+    return ids;
+  }, [calendarDays, processedTasks]);
 
   // Verificar se é o primeiro dia de uma tarefa
   const isTaskStart = (task: any, day: Date) => {
@@ -1256,7 +1327,12 @@ export default function Agenda() {
               </DragOverlay>
             </DndContext>
           ) : (
-          <>
+          <DndContext sensors={sensors} collisionDetection={pointerWithin} onDragStart={handleDragStart} onDragOver={handleDragOver} onDragEnd={handleDragEnd} onDragCancel={() => { setActiveDragTask(null); setActiveDragId(null); }}>
+          <p className="hidden md:block text-xs text-muted-foreground mb-2">Arraste uma tarefa para outro dia para reagendá-la. Pare sobre as bordas ‹ › para mudar de mês{currentUser?.googleCalendarRefreshToken ? " · sincroniza com o Google Calendar" : ""}.</p>
+          <div className="flex items-stretch gap-1.5">
+          {/* Zona: mês anterior (desktop) */}
+          <EdgeDropZone id="month-prev" className="hidden md:flex"><ChevronLeft className="h-4 w-4" /></EdgeDropZone>
+          <div className="flex-1 min-w-0">
           {/* Dias da semana */}
           <div className="grid grid-cols-7 mb-2">
             {["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"].map((day) => (
@@ -1278,8 +1354,9 @@ export default function Agenda() {
               const isPast = isBefore(day, new Date()) && !isToday(day);
 
               return (
-                <div
+                <MonthDropCell
                   key={index}
+                  day={day}
                   onClick={() => setSelectedDate(day)}
                   className={`
                     min-h-[56px] md:min-h-[100px] p-1 cursor-pointer transition-colors bg-white dark:bg-gray-800
@@ -1329,11 +1406,14 @@ export default function Agenda() {
                       const span = getTaskSpanInWeek(task, day);
                       
                       return (
-                        <div
+                        <MonthTaskBar
                           key={task.id}
+                          task={task}
+                          dragId={`mtask-${task.id}-${weekIdx}`}
+                          onOpen={openEditSheet}
                           className={`
                             flex items-center gap-1 text-xs px-1 py-0.5 text-white h-5 absolute left-0
-                            ${PRIORITY_COLORS[task.priority as keyof typeof PRIORITY_COLORS]}
+                            ${task.color ? "" : PRIORITY_COLORS[task.priority as keyof typeof PRIORITY_COLORS]}
                             ${isStart ? "rounded-l" : ""}
                             ${isEnd || (dayOfWeek + span - 1 >= 6) ? "rounded-r" : ""}
                             ${task.status === "COMPLETED" ? "opacity-50 line-through" : ""}
@@ -1342,6 +1422,7 @@ export default function Agenda() {
                             width: span > 1 ? `calc(${span * 100}% + ${(span - 1) * 1}px)` : "calc(100% - 4px)",
                             top: `${rowOf(task) * 22}px`,
                             zIndex: 10,
+                            ...(task.color ? { backgroundColor: task.color } : {}),
                           }}
                           title={`${task.title}${task.duration > 1 ? ` (${format(task.startDate, "dd/MM")} - ${format(task.endDate, "dd/MM")})` : ""}${getEntityName(task.entityId) ? ` · ${getEntityName(task.entityId)}` : ""}`}
                         >
@@ -1349,15 +1430,30 @@ export default function Agenda() {
                           <span className="truncate">
                             {(() => { const cp = getChecklistProgress(task); return cp ? `☑${cp.done}/${cp.total} ` : ""; })()}{task.title}
                           </span>
-                        </div>
+                        </MonthTaskBar>
                       );
                     })}
                   </div>
-                </div>
+                </MonthDropCell>
               );
             })}
           </div>
-          </>
+          </div>
+          {/* Zona: próximo mês (desktop) */}
+          <EdgeDropZone id="month-next" className="hidden md:flex"><ChevronRight className="h-4 w-4" /></EdgeDropZone>
+          </div>
+          {/* Mantém o item arrastado registrado ao trocar de mês durante o arraste */}
+          {activeDragTask && activeDragId?.startsWith("mtask-") && !monthBarIds.has(activeDragId) && (
+            <KeepAliveDraggable taskId={activeDragTask.id} dragId={activeDragId} />
+          )}
+          <DragOverlay>
+            {activeDragTask ? (
+              <div className="rounded-md bg-[#1a67c2] text-white px-2 py-1 shadow-lg">
+                <span className="text-xs font-medium">{activeDragTask.title}</span>
+              </div>
+            ) : null}
+          </DragOverlay>
+          </DndContext>
           )}
         </CardContent>
       </Card>
