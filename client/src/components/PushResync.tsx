@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
+import { getLockLevel, onLockChange } from "./BiometricLock";
 
 /**
  * Mantém a inscrição de notificações push deste aparelho em dia com o servidor.
@@ -44,31 +45,48 @@ export function PushResync() {
         const dismissed = Number(localStorage.getItem(DISMISS_KEY) || 0);
         if (Date.now() - dismissed < 24 * 60 * 60 * 1000) return;
 
-        toast("Notificações pausadas neste aparelho", {
-          description: "A inscrição foi perdida (app reinstalado ou dados limpos). Toque em Reativar.",
-          duration: 20000,
-          action: {
-            label: "Reativar",
-            onClick: async () => {
-              try {
-                const { publicKey } = await utils.notifications.vapidPublicKey.fetch();
-                if (!publicKey) throw new Error("sem chave");
-                const sub = await reg.pushManager.subscribe({
-                  userVisibleOnly: true,
-                  applicationServerKey: urlBase64ToUint8Array(publicKey),
-                });
-                const json = sub.toJSON() as { endpoint: string; keys: { p256dh: string; auth: string } };
-                await subscribe.mutateAsync({ endpoint: json.endpoint, keys: json.keys, userAgent: navigator.userAgent });
-                toast.success("Notificações reativadas neste aparelho");
-              } catch {
-                toast.error("Não foi possível reativar. Use Menu → Notificações → Ativar notificações.");
-              }
+        // Chave buscada ANTES: no iPhone a inscrição só é aceita se for criada
+        // logo após o toque em "Reativar" (sem requisição no meio).
+        const { publicKey } = await utils.notifications.vapidPublicKey.fetch();
+        if (!publicKey) return;
+        const applicationServerKey = urlBase64ToUint8Array(publicKey);
+
+        const show = () =>
+          toast("Notificações pausadas neste aparelho", {
+            description: "A inscrição foi perdida (app reinstalado ou dados limpos). Toque em Reativar.",
+            duration: 30000,
+            action: {
+              label: "Reativar",
+              onClick: () => {
+                reg.pushManager
+                  .subscribe({ userVisibleOnly: true, applicationServerKey })
+                  .then((sub) => {
+                    const json = sub.toJSON() as { endpoint: string; keys: { p256dh: string; auth: string } };
+                    return subscribe.mutateAsync({ endpoint: json.endpoint, keys: json.keys, userAgent: navigator.userAgent });
+                  })
+                  .then(() => toast.success("Notificações reativadas neste aparelho"))
+                  .catch((err) => {
+                    console.warn("[Push] Reativação falhou:", err);
+                    toast.error("Não foi possível reativar. Use Menu → Notificações → Ativar notificações.");
+                  });
+              },
             },
-          },
-          onDismiss: () => {
-            try { localStorage.setItem(DISMISS_KEY, String(Date.now())); } catch {}
-          },
-        });
+            onDismiss: () => {
+              try { localStorage.setItem(DISMISS_KEY, String(Date.now())); } catch {}
+            },
+          });
+
+        // Não mostra por cima da tela de bloqueio do Face ID: espera desbloquear
+        if (getLockLevel() === "none") {
+          show();
+        } else {
+          const off = onLockChange((level) => {
+            if (level === "none") {
+              off();
+              setTimeout(show, 600);
+            }
+          });
+        }
       } catch (err) {
         console.warn("[Push] Falha ao sincronizar inscrição:", err);
       }

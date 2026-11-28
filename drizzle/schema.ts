@@ -1,4 +1,4 @@
-import { pgTable, pgEnum, serial, integer, text, timestamp, varchar, boolean } from "drizzle-orm/pg-core";
+import { pgTable, pgEnum, serial, integer, text, timestamp, varchar, boolean, uniqueIndex } from "drizzle-orm/pg-core";
 
 // Define enums first
 export const roleEnum = pgEnum("role", ["user", "admin"]);
@@ -889,7 +889,9 @@ export const notificationLog = pgTable("notification_log", {
   userId: integer("userId").notNull().references(() => users.id, { onDelete: "cascade" }),
   dedupeKey: varchar("dedupeKey", { length: 255 }).notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
+}, (t) => ({
+  userKeyUnique: uniqueIndex("notification_log_user_key_uidx").on(t.userId, t.dedupeKey),
+}));
 
 /**
  * App Settings - chave/valor de configuração do servidor (ex.: chaves VAPID geradas)

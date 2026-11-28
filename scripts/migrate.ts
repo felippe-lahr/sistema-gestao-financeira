@@ -183,6 +183,16 @@ const migrations: { name: string; sql: string }[] = [
     )`,
   },
   {
+    // Garante a deduplicação de avisos push mesmo se a tabela tiver sido criada
+    // sem a restrição única (remove repetidos antes de criar o índice).
+    name: "ensure_notification_log_unique",
+    sql: `DO $$ BEGIN
+      DELETE FROM notification_log a USING notification_log b
+        WHERE a.id > b.id AND a."userId" = b."userId" AND a."dedupeKey" = b."dedupeKey";
+      CREATE UNIQUE INDEX IF NOT EXISTS notification_log_user_key_uidx ON notification_log ("userId", "dedupeKey");
+    END $$`,
+  },
+  {
     name: "create_app_settings_table",
     sql: `CREATE TABLE IF NOT EXISTS app_settings (
       key VARCHAR(100) PRIMARY KEY,

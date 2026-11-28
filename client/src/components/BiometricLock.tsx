@@ -86,6 +86,28 @@ function setSharedLock(level: LockLevel) {
   } catch {}
   lockListeners.forEach((fn) => fn(level));
 }
+/** Estado atual do bloqueio (para outros componentes esperarem o desbloqueio). */
+export function getLockLevel(): LockLevel {
+  return sharedLock ?? "none";
+}
+export function onLockChange(fn: (l: LockLevel) => void): () => void {
+  lockListeners.add(fn);
+  return () => { lockListeners.delete(fn); };
+}
+
+/**
+ * Chamado logo após um login completo (senha/código ou Google): o próprio login
+ * já autenticou o usuário, então a tela de bloqueio não pode aparecer em seguida
+ * (antes: login + pedido do código de novo, por causa do último uso antigo).
+ */
+export function markFreshLogin() {
+  try {
+    localStorage.setItem(LAST_ACTIVE_KEY, String(Date.now()));
+    sessionStorage.setItem(UNLOCKED_SESSION_KEY, "1");
+  } catch {}
+  sharedLock = "none";
+}
+
 function initialLock(): LockLevel {
   if (sharedLock !== null) return sharedLock;
   let unlockedThisSession = false;
@@ -132,6 +154,7 @@ export function biometricErrorMessage(err: any): string {
 export function useEnableBiometric(userId?: number) {
   const optionsMutation = trpc.biometric.registrationOptions.useMutation();
   const registerMutation = trpc.biometric.register.useMutation();
+  const utils = trpc.useUtils();
   const prepared = useRef<{ options: any; at: number } | null>(null);
 
   const prepare = useCallback(async () => {
@@ -151,7 +174,9 @@ export function useEnableBiometric(userId?: number) {
     const { credentialId } = await registerMutation.mutateAsync({ response, deviceName: navigator.userAgent.slice(0, 255) });
     setBiometricConfig({ credentialId, delayMinutes, userId });
     markActive();
-  }, [optionsMutation, registerMutation, userId]);
+    // O servidor passou a sessão para "manter conectado" (30 dias)
+    utils.auth.sessionInfo.invalidate();
+  }, [optionsMutation, registerMutation, userId, utils]);
 
   return { prepare, enable };
 }

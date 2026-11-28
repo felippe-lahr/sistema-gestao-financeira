@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { COOKIE_NAME } from "@shared/const";
+import { COOKIE_NAME, SESSION_REMEMBER_MS } from "@shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, protectedProcedure, adminProcedure, router } from "./_core/trpc";
@@ -15,6 +15,21 @@ import { getDb } from "./db";
 import * as push from "./services/push-notifications";
 import * as biometric from "./services/biometric-unlock";
 import { verifyTotpCode } from "./_core/totp-auth";
+
+/**
+ * Face ID ativado/usado ou código 2FA confirmado na tela de bloqueio: a sessão
+ * passa a ser "Manter conectado neste aparelho" (30 dias renováveis). Sem isso,
+ * quem entrou sem marcar a opção caía em 30 min e o Face ID não servia de nada.
+ */
+async function issueRememberSession(ctx: { req: any; res: any; user: { openId: string; name: string | null } }) {
+  const { sdk } = await import("./_core/sdk");
+  const token = await sdk.createSessionToken(ctx.user.openId, {
+    name: ctx.user.name || "",
+    expiresInMs: SESSION_REMEMBER_MS,
+    rememberMe: true,
+  });
+  ctx.res.cookie(COOKIE_NAME, token, { ...getSessionCookieOptions(ctx.req), maxAge: SESSION_REMEMBER_MS });
+}
 
 // Tentativas erradas do código 2FA na tela de bloqueio (userId → instantes)
 const totpUnlockFailures = new Map<number, number[]>();
@@ -3502,7 +3517,9 @@ Regras:
       .input(z.object({ response: z.any(), deviceName: z.string().max(255).optional() }))
       .mutation(async ({ ctx, input }) => {
         try {
-          return await biometric.verifyRegistration(ctx.user.id, input.response, input.deviceName);
+          const result = await biometric.verifyRegistration(ctx.user.id, input.response, input.deviceName);
+          await issueRememberSession(ctx);
+          return result;
         } catch (err: any) {
           console.error(`[Biometric] Falha ao registrar (userId=${ctx.user.id}):`, err?.message);
           throw new TRPCError({ code: "BAD_REQUEST", message: err?.message || "Não foi possível ativar a biometria." });
@@ -3519,7 +3536,9 @@ Regras:
       .input(z.object({ response: z.any() }))
       .mutation(async ({ ctx, input }) => {
         try {
-          return { verified: await biometric.verifyAuthentication(ctx.user.id, input.response) };
+          const verified = await biometric.verifyAuthentication(ctx.user.id, input.response);
+          if (verified) await issueRememberSession(ctx);
+          return { verified };
         } catch (err: any) {
           console.error(`[Biometric] Falha ao desbloquear (userId=${ctx.user.id}):`, err?.message);
           return { verified: false };
@@ -3552,7 +3571,10 @@ Regras:
         if (!totp?.totpEnabled || !totp.totpSecret) return { verified: false };
         const code = input.code.replace(/[\s-]/g, "");
         const verified = code.length === 6 && verifyTotpCode(code, totp.totpSecret);
-        if (verified) totpUnlockFailures.delete(ctx.user.id);
+        if (verified) {
+          totpUnlockFailures.delete(ctx.user.id);
+          await issueRememberSession(ctx);
+        }
         else totpUnlockFailures.set(ctx.user.id, [...attempts, now]);
         return { verified };
       }),

@@ -2,7 +2,7 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { ModeToggle } from "@/components/mode-toggle";
 import { trpc } from "@/lib/trpc";
-import { BiometricLock } from "@/components/BiometricLock";
+import { BiometricLock, markFreshLogin } from "@/components/BiometricLock";
 import { PullToRefresh } from "@/components/PullToRefresh";
 import { PushResync } from "@/components/PushResync";
 import {
@@ -44,7 +44,15 @@ function LoginForm() {
   const [password, setPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
-  const [rememberMe, setRememberMe] = useState(false);
+  // No app instalado (PWA) "Manter conectado" já vem marcado: a ideia é ficar
+  // sempre logado e desbloquear com Face ID.
+  const [rememberMe, setRememberMe] = useState(() => {
+    try {
+      return window.matchMedia("(display-mode: standalone)").matches || (navigator as any).standalone === true;
+    } catch {
+      return false;
+    }
+  });
   const [emailNotVerified, setEmailNotVerified] = useState(false);
   const [unverifiedEmail, setUnverifiedEmail] = useState("");
   const [resendLoading, setResendLoading] = useState(false);
@@ -81,6 +89,7 @@ function LoginForm() {
         toast.success("Login realizado com sucesso!");
         localStorage.setItem('showFinancialValues', JSON.stringify(false));
         localStorage.setItem('rememberMe', JSON.stringify(rememberMe));
+        markFreshLogin();
         window.location.href = '/';
       } else {
         toast.error(data.error || "Código incorreto. Tente novamente.");
@@ -125,6 +134,7 @@ function LoginForm() {
         localStorage.setItem('showFinancialValues', JSON.stringify(false));
         // Salvar preferência de rememberMe para controle de inatividade
         localStorage.setItem('rememberMe', JSON.stringify(rememberMe));
+        markFreshLogin();
         // Redirecionar para página de entidades
         window.location.href = '/';
       } else if (data.code === "EMAIL_NOT_VERIFIED") {

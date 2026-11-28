@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { markFreshLogin } from "@/components/BiometricLock";
 
 /**
  * Página intermediária após login bem-sucedido via Google OAuth.
@@ -12,6 +13,7 @@ export default function GoogleAuthSuccess() {
     const remember = localStorage.getItem("pendingRememberMe") === "true";
     localStorage.removeItem("pendingRememberMe");
     localStorage.setItem("rememberMe", JSON.stringify(remember));
+    markFreshLogin();
     // Redirecionar para o dashboard
     window.location.href = "/";
   }, []);
